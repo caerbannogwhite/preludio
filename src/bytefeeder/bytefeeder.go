@@ -161,29 +161,47 @@ func (bf *ByteFeeder) ExitProgram(ctx *ProgramContext) {}
 // // ExitProgramIntro is called when production programIntro is exited.
 // func (bf *ByteFeeder) ExitProgramIntro(ctx *ProgramIntroContext) {}
 
-// // EnterFuncDef is called when production funcDef is entered.
-// func (bf *ByteFeeder) EnterFuncDef(ctx *FuncDefContext) {}
+// Function definitions use the high end of the opcode space. The shared
+// enchanter opcodes start at zero and reserve 255 for NO_OP.
+const (
+	OpFunction meta.OPCODE = 254 - iota
+	OpParameter
+	OpEndFunction
+	OpReturn
+)
 
-// // ExitFuncDef is called when production funcDef is exited.
-// func (bf *ByteFeeder) ExitFuncDef(ctx *FuncDefContext) {}
+// A definition consists of zero or more (default expression, parameter)
+// pairs followed by the body. Plain positional parameters have no default.
+// Both defaults and single-expression bodies run as ordinary statements.
+func (bf *ByteFeeder) ExitFuncDefName(ctx *FuncDefNameContext) {
+	bf.AppendInstruction(OpFunction, 0, bf.symbolTable.Add(ctx.GetStart().GetText()))
+}
 
-// // EnterFuncDefName is called when production funcDefName is entered.
-// func (bf *ByteFeeder) EnterFuncDefName(ctx *FuncDefNameContext) {}
+func (bf *ByteFeeder) EnterFuncDefParam(ctx *FuncDefParamContext) {
+	if ctx.NamedArg() != nil {
+		bf.AppendInstruction(meta.OP_START_STMT, 0, 0)
+	}
+}
 
-// // ExitFuncDefName is called when production funcDefName is exited.
-// func (bf *ByteFeeder) ExitFuncDefName(ctx *FuncDefNameContext) {}
+func (bf *ByteFeeder) ExitFuncDefParam(ctx *FuncDefParamContext) {
+	if ctx.NamedArg() != nil {
+		bf.AppendInstruction(meta.OP_END_STMT, 0, 0)
+	}
+	bf.AppendInstruction(OpParameter, 0, bf.symbolTable.Add(ctx.GetStart().GetText()))
+}
 
-// // EnterFuncDefParams is called when production funcDefParams is entered.
-// func (bf *ByteFeeder) EnterFuncDefParams(ctx *FuncDefParamsContext) {}
+func (bf *ByteFeeder) EnterExprCall(ctx *ExprCallContext) {
+	if _, singleExpressionBody := ctx.GetParent().(*FuncDefContext); singleExpressionBody {
+		bf.AppendInstruction(meta.OP_START_STMT, 0, 0)
+	}
+}
 
-// // ExitFuncDefParams is called when production funcDefParams is exited.
-// func (bf *ByteFeeder) ExitFuncDefParams(ctx *FuncDefParamsContext) {}
-
-// // EnterFuncDefParam is called when production funcDefParam is entered.
-// func (bf *ByteFeeder) EnterFuncDefParam(ctx *FuncDefParamContext) {}
-
-// // ExitFuncDefParam is called when production funcDefParam is exited.
-// func (bf *ByteFeeder) ExitFuncDefParam(ctx *FuncDefParamContext) {}
+func (bf *ByteFeeder) ExitFuncDef(ctx *FuncDefContext) {
+	if ctx.ExprCall() != nil {
+		bf.AppendInstruction(meta.OP_END_STMT, 0, 0)
+	}
+	bf.AppendInstruction(OpEndFunction, 0, 0)
+}
 
 // // EnterTypeDef is called when production typeDef is entered.
 // func (bf *ByteFeeder) EnterTypeDef(ctx *TypeDefContext) {}
@@ -205,6 +223,9 @@ func (bf *ByteFeeder) EnterStmt(ctx *StmtContext) {
 // // ExitStmt is called when production stmt is exited.
 func (bf *ByteFeeder) ExitStmt(ctx *StmtContext) {
 	bf.AppendInstruction(meta.OP_END_STMT, 0, 0)
+	if ctx.RetStmt() != nil {
+		bf.AppendInstruction(OpReturn, 0, 0)
+	}
 }
 
 // EnterVarAssignStmt is called when production assignStmt is entered.
@@ -265,15 +286,35 @@ func (bf *ByteFeeder) ExitInlinePipeline(ctx *InlinePipelineContext) {
 	bf.AppendInstruction(meta.OP_END_PIPELINE, 0, 0)
 }
 
+// Arguments are popped up to the nearest frame. Give a nested call the
+// same boundary as a parenthesised pipeline, leaving earlier arguments
+// and list items for the caller. Pipeline steps still take the prior result.
+func nestedCall(ctx *FuncCallContext) bool {
+	expr, ok := ctx.GetParent().(*ExprCallContext)
+	if !ok {
+		return false
+	}
+	switch expr.GetParent().(type) {
+	case *FuncCallParamContext, *NamedArgContext, *ListContext, *AssignContext, *MultiAssignContext:
+		return true
+	}
+	return false
+}
+
 // EnterFuncCall is called when production funcCall is entered.
 func (bf *ByteFeeder) EnterFuncCall(ctx *FuncCallContext) {
+	if nestedCall(ctx) {
+		bf.AppendInstruction(meta.OP_START_PIPELINE, 0, 0)
+	}
 	bf.AppendInstruction(meta.OP_START_FUNC_CALL, 0, 0)
 }
 
 // ExitFuncCall is called when production funcCall is exited.
 func (bf *ByteFeeder) ExitFuncCall(ctx *FuncCallContext) {
-	// funcName := ctx.IDENT().GetSymbol().GetText()
 	bf.AppendInstruction(meta.OP_MAKE_FUNC_CALL, 0, bf.symbolTable.Add(ctx.IDENT().GetSymbol().GetText()))
+	if nestedCall(ctx) {
+		bf.AppendInstruction(meta.OP_END_PIPELINE, 0, 0)
+	}
 }
 
 // EnterFuncCallParam is called when production funcCallParam is entered.
@@ -289,7 +330,9 @@ func (bf *ByteFeeder) EnterNamedArg(ctx *NamedArgContext) {}
 
 // ExitNamedArg is called when production namedArg is exited.
 func (bf *ByteFeeder) ExitNamedArg(ctx *NamedArgContext) {
-	// paramName := ctx.IDENT().GetSymbol().GetText()
+	if _, isDefault := ctx.GetParent().(*FuncDefParamContext); isDefault {
+		return
+	}
 	pos := bf.symbolTable.Add(ctx.IDENT().GetSymbol().GetText())
 	bf.AppendInstruction(meta.OP_PUSH_NAMED_PARAM, 0, pos)
 }

@@ -183,6 +183,37 @@ The language supports the following operators:
 
 - string interpolation `f'I have {1 + 2} apples'`
 
+### User-defined functions
+
+Define a function with `func` and call it with `!`, just like a builtin.
+A definition stays available for later inputs in the same REPL session.
+
+```
+func addTwo a b -> a + b
+addTwo! 1 2
+
+func scale x factor:2 ->
+  result := x * factor
+  ret result
+end
+
+scale! 5
+scale! 5 factor:3
+(3 | scale! | scale! factor:5)
+```
+
+These calls return 3, 10, 15 and 30. Positional arguments fill the
+parameters without defaults in declaration order. A parameter with a
+default is passed by name. Its default expression runs only when omitted,
+once per call, and can refer to positional parameters and earlier named
+parameters.
+
+A single expression supplies the result directly. In a block ending in
+`end`, the last statement supplies the result unless `ret` returns earlier.
+Parameters and variables declared with `:=` are local to the call. A
+function can read globals, but assignment with `=` only updates locals.
+Call depth is limited to 128.
+
 ### Built-in Functions
 
 The language supports the following built-in functions:

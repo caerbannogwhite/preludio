@@ -44,3 +44,15 @@ stats := (
   group! Origin
   agg! count:true mean:[MPG] max:[Horsepower]
 )
+
+func addTwo a b -> a + b
+addTwo! 1 2
+
+func scale x factor:2 ->
+  result := x * factor
+  ret result
+end
+
+scale! 5
+scale! 5 factor:3
+(3 | scale! | scale! factor:5)
