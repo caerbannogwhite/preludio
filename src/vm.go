@@ -33,7 +33,8 @@ type ByteEater struct {
 	__symbolTable           []string
 	__stack                 []__p_intern__
 	__globalNamespace       map[string]*__p_intern__
-	__pipelineNameSpace     map[string]*__p_intern__
+	__locals                map[string]*__p_intern__
+	__callDepth             int
 	__currentDataFrameNames map[string]bool
 	__funcNumParams         int
 	__output                Output
@@ -112,7 +113,8 @@ func (vm *ByteEater) InitVM() *ByteEater {
 
 	vm.__currentDataFrameNames = map[string]bool{}
 	vm.__globalNamespace = map[string]*__p_intern__{}
-	vm.__pipelineNameSpace = map[string]*__p_intern__{}
+	vm.__locals = nil
+	vm.__callDepth = 0
 
 	vm.__context = enchanter.NewContext()
 
@@ -342,6 +344,10 @@ func (vm *ByteEater) RunPrqlInstructions(bytes []byte, offset uint32) {
 	param2 := []byte{0, 0, 0, 0}
 
 	usize := uint32(len(bytes))
+	scope := vm.__globalNamespace
+	if vm.__locals != nil {
+		scope = vm.__locals
+	}
 
 MAIN_LOOP:
 	for offset < usize {
@@ -365,6 +371,13 @@ MAIN_LOOP:
 		case meta.OP_START_STMT:
 			vm.printDebug(10, "OP_START_STMT", "", "")
 
+			// Only the last statement (or an explicit ret) supplies a
+			// function's value. Keep its locals, not earlier results.
+			if vm.__locals != nil {
+				vm.__stack = vm.__stack[:0]
+				vm.__currentResult = nil
+			}
+
 			// Insert BEGIN FRAME
 			vm.stackPush(vm.newPInternBeginFrame())
 
@@ -380,12 +393,12 @@ MAIN_LOOP:
 			varName := vm.__symbolTable[binary.BigEndian.Uint32(param2)]
 			vm.printDebug(10, "OP_VAR_DECL", "", varName)
 
-			if _, ok := vm.__globalNamespace[varName]; ok {
+			if _, ok := scope[varName]; ok {
 				vm.setPanicMode(fmt.Sprintf("Variable \"%s\" is already declared", varName))
 			} else {
 				vm.endOfPipeline()
 				if vm.__currentResult != nil {
-					vm.__globalNamespace[varName] = vm.__currentResult
+					scope[varName] = vm.__currentResult
 					vm.__currentResult = nil
 				}
 			}
@@ -394,15 +407,27 @@ MAIN_LOOP:
 			varName := vm.__symbolTable[binary.BigEndian.Uint32(param2)]
 			vm.printDebug(10, "OP_VAR_ASSIGN", "", varName)
 
-			if _, ok := vm.__globalNamespace[varName]; ok {
+			if _, ok := scope[varName]; ok {
 				vm.endOfPipeline()
 				if vm.__currentResult != nil {
-					vm.__globalNamespace[varName] = vm.__currentResult
+					scope[varName] = vm.__currentResult
 					vm.__currentResult = nil
 				}
 			} else {
 				vm.setPanicMode(fmt.Sprintf("Variable \"%s\" is not declared", varName))
 			}
+
+		case bytefeeder.OpFunction:
+			name := vm.__symbolTable[binary.BigEndian.Uint32(param2)]
+			offset += vm.defineFunction(name, bytes[offset:])
+
+		case bytefeeder.OpReturn:
+			if vm.__locals == nil {
+				vm.__currentResult = nil
+				vm.setPanicMode("ret outside a function")
+				break
+			}
+			return
 
 		case meta.OP_START_FUNC_CALL:
 			vm.printDebug(10, "OP_START_FUNC_CALL", "", "")
@@ -935,6 +960,10 @@ LOOP1:
 }
 
 func (vm *ByteEater) symbolResolution(symbol __p_symbol__) interface{} {
+	if local, ok := vm.__locals[string(symbol)]; ok {
+		return local.getValue()
+	}
+
 	// 1 - Look at the current DataFrame
 	if vm.__currentDataFrame != nil {
 		if ok := vm.__currentDataFrameNames[string(symbol)]; ok {
